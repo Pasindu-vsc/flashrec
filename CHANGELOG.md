@@ -27,4 +27,4 @@
 
 ## 0.1.0
 - First version: DXGI capture, GPU colour conversion, hardware H.264 / HEVC encode,
-  fragmented MP4, system audio, command line
+  fragmented MP4, system audio
