@@ -39,8 +39,7 @@ and light enough for modest hardware such as Intel integrated graphics.
 
 ## Download
 
-Get the latest `flashrec-…-windows-x64.zip` from the **[Releases](../../releases)** page,
-unzip it, and run `flashrec.exe`.
+Download 'flashrec.exe' in the releases tab and run it.
 
 Requirements: Windows 10 (version 1903 or newer) or Windows 11, and a GPU with a hardware H.264 encoder
 (practically every GPU since about 2012).
