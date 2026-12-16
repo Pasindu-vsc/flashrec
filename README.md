@@ -1,6 +1,6 @@
 # flashrec
 
-[![CI](https://github.com/YOUR-USERNAME/flashrec/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR-USERNAME/flashrec/actions/workflows/ci.yml)
+[![CI](https://github.com/Pasindu-VSC/flashrec/actions/workflows/ci.yml/badge.svg)](https://github.com/YOUR-USERNAME/flashrec/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)
 
