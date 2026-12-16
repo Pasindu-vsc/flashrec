@@ -75,32 +75,6 @@ Requirements: Windows 10 (version 1903 or newer) or Windows 11, and a GPU with a
 Recordings are named `<window title>_YYYYMMDD_HHMMSS.mp4` (or `flashrec_…` for display capture);
 screenshots use the same pattern with `.png`.
 
-## Command line
-
-Any argument switches to console mode (no window). Example:
-
-```
-flashrec.exe --window "Silksong" --fps 60 --bitrate 25 --out D:\Clips --now
-```
-
-| Option | Meaning |
-|---|---|
-| `--monitor N` | Monitor to record (default 0) |
-| `--window TEXT` | Record the window whose title contains TEXT |
-| `--fps N` | Target frame rate (default 60) |
-| `--bitrate M` | Video bitrate in Mbit/s (default 25) |
-| `--scale H` | Downscale to at most H pixels tall, e.g. `--scale 720` |
-| `--hevc` | Use HEVC (falls back to H.264 if unsupported) |
-| `--cfr` | Constant frame rate |
-| `--no-audio` | Do not record system audio |
-| `--out DIR` | Output folder (default: current folder) |
-| `--beep` | Beep on start / stop / screenshot |
-| `--auto-stop M` | Stop after M minutes |
-| `--now` | Start recording immediately |
-
-Hotkeys in console mode: **F9** start / stop, **F8** screenshot, **F10** quit.
-Run `flashrec.exe --help` for the list.
-
 ## Tips for clean recordings
 
 - **Intel integrated graphics (HD 530 etc.):** use H.264 at 20–30 Mbit/s, and try *Scale → 1080p or 720p*.
