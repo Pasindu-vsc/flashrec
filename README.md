@@ -4,7 +4,7 @@
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey)
 
 **A tiny, GPU-only game recorder for Windows.**
-Built for fast games (bullet-hell bosses, tight parry windows) where every frame counts,
+Built for fast games (bullet-hell bosses, tight parry windows in nine sols, Silksong/Hollow Knoght bossfights) where every frame counts,
 and light enough for modest hardware such as Intel integrated graphics.
 
 <!-- Add a screenshot of the window here:
