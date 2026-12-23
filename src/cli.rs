@@ -27,14 +27,14 @@ fn usage() -> ! {
          \x20 --fps N         target frame rate (default 60)\n\
          \x20 --bitrate M     video bitrate in Mbit/s (default 25)\n\
          \x20 --hevc          use HEVC instead of H.264\n\
-         \x20 --cfr           constant frame rate (default: variable, one output frame per game frame)\n\
          \x20 --scale H       downscale to at most H pixels tall (e.g. 1080, 720)\n\
          \x20 --no-audio      do not record system audio\n\
          \x20 --beep          play a short beep on start / stop / screenshot\n\
          \x20 --auto-stop M   stop automatically after M minutes\n\
          \x20 --out DIR       output folder (default: current folder)\n\
          \x20 --now           start recording immediately\n\
-         \x20 --diagnose      print a hardware report (GPU, driver, encoders) for bug reports\n\n\
+         \x20 --diagnose      print a hardware report (GPU, driver, encoders) for bug reports\n\
+         \x20 --speedtest     measure how fast this PC's encoder runs (needs no game; ~15 s)\n\n\
          HOTKEYS: F9 start/stop recording, F8 screenshot, F10 quit"
     );
     std::process::exit(0);
@@ -68,9 +68,13 @@ fn parse_args() -> Config {
             "--fps" => c.fps = num("--fps").clamp(1, 480),
             "--bitrate" => c.bitrate_mbps = num("--bitrate").max(1),
             "--hevc" => c.hevc = true,
-            "--cfr" => c.cfr = true,
+            "--cfr" => {} // accepted for old scripts: recordings are always constant frame rate
             "--no-audio" => c.audio = false,
             "--beep" => c.beep = true,
+            "--speedtest" => {
+                println!("{}", crate::diag::speed_test());
+                std::process::exit(0);
+            }
             "--diagnose" => {
                 println!("{}", crate::diag::report());
                 std::process::exit(0);

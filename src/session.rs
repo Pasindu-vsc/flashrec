@@ -23,6 +23,7 @@ pub struct Config {
     pub fps: u32,
     pub bitrate_mbps: u32,
     pub hevc: bool,
+    /// Ignored (kept so old settings and scripts still load): recordings are always constant frame rate.
     pub cfr: bool,
     pub audio: bool,
     pub out_dir: String,
@@ -114,12 +115,11 @@ impl Session {
 pub fn start(cfg: &Config, console: bool) -> Res<Session> {
     let path = stamped_path(&cfg.out_dir, &cfg.name_prefix, "mp4");
     log(&format!(
-        "start: target={:?} {} fps {} Mbit/s hevc={} cfr={} audio={} scale={:?}",
+        "start: target={:?} {} fps {} Mbit/s hevc={} audio={} scale={:?}",
         cfg.target(),
         cfg.fps,
         cfg.bitrate_mbps,
         cfg.hevc,
-        cfg.cfr,
         cfg.audio,
         cfg.max_height
     ));
@@ -173,7 +173,7 @@ pub fn start(cfg: &Config, console: bool) -> Res<Session> {
     // Video thread.
     {
         let (enc, stop, stats) = (enc.clone(), stop.clone(), stats.clone());
-        let (fps, cfr) = (cfg.fps, cfg.cfr);
+        let fps = cfg.fps;
         let shot = ShotTarget {
             dir: cfg.out_dir.clone(),
             prefix: cfg.name_prefix.clone(),
@@ -182,7 +182,7 @@ pub fn start(cfg: &Config, console: bool) -> Res<Session> {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            if let Err(e) = cap.run(enc, stop.clone(), stats, RunOpts { clock, fps, cfr, shot }) {
+            if let Err(e) = cap.run(enc, stop.clone(), stats, RunOpts { clock, fps, shot }) {
                 set_error(format!("capture stopped: {e}"));
                 if console {
                     eprintln!("\ncapture stopped: {e}");
@@ -251,6 +251,14 @@ pub fn finish(s: Session) -> Res<String> {
     for t in s.threads {
         let _ = t.join();
     }
+    let (v, a) = s.enc.last_times_secs();
+    log(&format!(
+        "stop: wall {:.1}s | last video frame at {v:.1}s | audio ends at {a:.1}s | frames sent {} | encoder-dropped {} | missed {}",
+        s.began.elapsed().as_secs_f32(),
+        s.stats.encoded.load(Ordering::Relaxed),
+        s.stats.dropped_encoder.load(Ordering::Relaxed),
+        s.stats.missed_by_capture.load(Ordering::Relaxed),
+    ));
     s.enc.finalize()?;
     Ok(s.path)
 }

@@ -5,6 +5,7 @@
 //! memory. The vendor hardware MFT (NVENC / AMF / Quick Sync) is picked by
 //! Media Foundation automatically.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
 use std::mem::ManuallyDrop;
@@ -37,6 +38,9 @@ pub struct Encoder {
     writer: Mutex<IMFSinkWriter>,
     video_stream: u32,
     audio_stream: Option<u32>,
+    /// Timestamp (100 ns) of the last video frame / end of the last audio chunk written; for the log.
+    last_video_hns: AtomicI64,
+    last_audio_hns: AtomicI64,
     // Keep the device manager alive for as long as the writer lives.
     _mgr: IMFDXGIDeviceManager,
 }
@@ -110,6 +114,8 @@ impl Encoder {
                 )
             })?;
 
+            crate::log::log(&format!("video encoder: {}", describe_encoder(&writer, video_stream)));
+            crate::log::log(&format!("video pipeline: {}", describe_chain(&writer, video_stream)));
             tune_codec(&writer, video_stream, v);
 
             writer.BeginWriting()?;
@@ -117,6 +123,8 @@ impl Encoder {
                 writer: Mutex::new(writer),
                 video_stream,
                 audio_stream,
+                last_video_hns: AtomicI64::new(0),
+                last_audio_hns: AtomicI64::new(0),
                 _mgr: mgr,
             })
         }
@@ -125,7 +133,12 @@ impl Encoder {
     /// Queue one NV12 GPU frame.
     pub fn write_video(&self, sample: &IMFSample) -> Res<()> {
         let w = self.writer.lock().unwrap();
-        unsafe { w.WriteSample(self.video_stream, sample)? };
+        unsafe {
+            w.WriteSample(self.video_stream, sample)?;
+            if let Ok(t) = sample.GetSampleTime() {
+                self.last_video_hns.store(t, Ordering::Relaxed);
+            }
+        }
         Ok(())
     }
 
@@ -152,24 +165,56 @@ impl Encoder {
 
             let w = self.writer.lock().unwrap();
             w.WriteSample(stream, &s)?;
+            self.last_audio_hns
+                .store(ts_hns + frames * 10_000_000 / rate as i64, Ordering::Relaxed);
         }
         Ok(())
     }
 
-    /// How many video frames are inside the encoder pipeline right now.
-    /// Returns None if the statistics are not usable on this driver.
-    pub fn video_in_flight(&self) -> Option<u32> {
+    /// (samples received by the writer, samples the encoder has finished) for the video stream.
+    pub fn video_counts(&self) -> Option<(u64, u64)> {
         let w = self.writer.lock().unwrap();
         let mut st = MF_SINK_WRITER_STATISTICS {
             cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
             ..Default::default()
         };
         unsafe { w.GetStatistics(self.video_stream, &mut st).ok()? };
-        // A driver that never reports "encoded" would make us drop everything.
-        if st.qwNumSamplesEncoded == 0 && st.qwNumSamplesReceived > 96 {
-            return None;
+        Some((st.qwNumSamplesReceived, st.qwNumSamplesEncoded))
+    }
+
+    /// All sink-writer counters for the video stream, for the log.
+    pub fn video_stats_text(&self) -> String {
+        let w = self.writer.lock().unwrap();
+        let mut st = MF_SINK_WRITER_STATISTICS {
+            cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+            ..Default::default()
+        };
+        if unsafe { w.GetStatistics(self.video_stream, &mut st) }.is_err() {
+            return "statistics unavailable".into();
         }
-        Some(st.qwNumSamplesReceived.saturating_sub(st.qwNumSamplesEncoded) as u32)
+        format!(
+            "received {} encoded {} processed {} | sink requests {} | bytes queued {} processed {}",
+            st.qwNumSamplesReceived,
+            st.qwNumSamplesEncoded,
+            st.qwNumSamplesProcessed,
+            st.dwNumOutstandingSinkSampleRequests,
+            st.dwByteCountQueued,
+            st.qwByteCountProcessed
+        )
+    }
+
+    /// How many video frames are inside the encoder pipeline right now (best effort, for display).
+    pub fn video_in_flight(&self) -> Option<u32> {
+        let (received, encoded) = self.video_counts()?;
+        Some(received.saturating_sub(encoded) as u32)
+    }
+
+    /// (last video frame time, end of audio) in seconds, for the log.
+    pub fn last_times_secs(&self) -> (f64, f64) {
+        (
+            self.last_video_hns.load(Ordering::Relaxed) as f64 / 1e7,
+            self.last_audio_hns.load(Ordering::Relaxed) as f64 / 1e7,
+        )
     }
 
     pub fn finalize(&self) -> Res<()> {
@@ -179,18 +224,102 @@ impl Encoder {
     }
 }
 
-/// Wrap a GPU texture in a reusable Media Foundation sample (created once per ring slot).
-pub fn sample_from_texture(tex: &ID3D11Texture2D) -> Res<IMFSample> {
+/// Wrap a GPU texture in a Media Foundation buffer (created once per ring slot). Every frame gets its OWN
+/// sample object around this buffer, so a frame's timestamp can never be changed after it was queued.
+pub fn buffer_from_texture(tex: &ID3D11Texture2D) -> Res<IMFMediaBuffer> {
     unsafe {
         let buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, tex, 0, false)?;
         // Some encoders require a valid length on surface buffers (NV12 = 12 bits/pixel).
         let mut d = Default::default();
         tex.GetDesc(&mut d);
         buf.SetCurrentLength(d.Width * d.Height * 3 / 2)?;
-        let s = MFCreateSample()?;
-        s.AddBuffer(&buf)?;
-        Ok(s)
+        Ok(buf)
     }
+}
+
+/// Every transform Media Foundation put between our frames and the file (a converter in front of the
+/// encoder would explain slow, blocking writes).
+unsafe fn describe_chain(writer: &IMFSinkWriter, stream: u32) -> String {
+    let Ok(ex) = writer.cast::<IMFSinkWriterEx>() else {
+        return "unavailable".into();
+    };
+    let mut parts = Vec::new();
+    for i in 0..8u32 {
+        let mut cat = GUID::zeroed();
+        let mut t: Option<IMFTransform> = None;
+        if ex.GetTransformForStream(stream, i, Some(&mut cat), &mut t).is_err() {
+            break;
+        }
+        let kind = if cat == MFT_CATEGORY_VIDEO_ENCODER {
+            "encoder"
+        } else if cat == MFT_CATEGORY_VIDEO_PROCESSOR {
+            "video processor"
+        } else {
+            "other"
+        };
+        let mut name = String::from("(unnamed)");
+        if let Some(t) = t {
+            if let Ok(a) = t.GetAttributes() {
+                let mut pw = windows::core::PWSTR::null();
+                let mut len = 0u32;
+                if a.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut pw, &mut len)
+                    .is_ok()
+                    && !pw.is_null()
+                {
+                    name = pw.to_string().unwrap_or(name);
+                    windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
+                }
+            }
+        }
+        parts.push(format!("{name} [{kind}]"));
+    }
+    if parts.is_empty() {
+        "none reported".into()
+    } else {
+        parts.join(" -> ")
+    }
+}
+
+/// Which encoder did Media Foundation pick? (hardware / software, D3D-aware) - for the log.
+unsafe fn describe_encoder(writer: &IMFSinkWriter, stream: u32) -> String {
+    let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+    if writer
+        .GetServiceForStream(stream, &GUID::zeroed(), &IMFTransform::IID, &mut raw)
+        .is_err()
+        || raw.is_null()
+    {
+        return "unknown (could not query the encoder)".into();
+    }
+    let mft = IMFTransform::from_raw(raw);
+    let Ok(attrs) = mft.GetAttributes() else {
+        return "unknown (no attributes)".into();
+    };
+    let mut name = String::from("(unnamed)");
+    let mut pw = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    if attrs
+        .GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut pw, &mut len)
+        .is_ok()
+        && !pw.is_null()
+    {
+        name = pw.to_string().unwrap_or(name);
+        windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
+    }
+    let flag = |k: &GUID| attrs.GetUINT32(k).map(|v| v != 0).unwrap_or(false);
+    let num = |k: &GUID| {
+        attrs
+            .GetUINT32(k)
+            .map(|v| format!("0x{v:x}"))
+            .unwrap_or_else(|_| "-".into())
+    };
+    format!(
+        "{name} (async {}, D3D11-aware {}, wants bind flags {}, usage {}, shared {})",
+        flag(&MF_TRANSFORM_ASYNC),
+        flag(&MF_SA_D3D11_AWARE),
+        num(&MF_SA_D3D11_BINDFLAGS),
+        num(&MF_SA_D3D11_USAGE),
+        num(&MF_SA_D3D11_SHARED)
+    )
 }
 
 unsafe fn video_type(v: &VideoParams, input: bool) -> Res<IMFMediaType> {
@@ -216,11 +345,14 @@ unsafe fn video_type(v: &VideoParams, input: bool) -> Res<IMFMediaType> {
     t.SetUINT64(&MF_MT_FRAME_SIZE, pack(v.width, v.height))?;
     t.SetUINT64(&MF_MT_FRAME_RATE, pack(v.fps, 1))?;
     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-    // Must match what the GPU colour converter produces (BT.709, limited range).
-    t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-    t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-    t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
-    t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+    // Colour description (what the GPU converter produces: BT.709, limited range). Only on the OUTPUT type:
+    // extra tags on the input type can make Media Foundation put a converter in front of the encoder.
+    if !input {
+        t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+    }
     Ok(t)
 }
 
@@ -247,17 +379,28 @@ unsafe fn tune_codec(writer: &IMFSinkWriter, stream: u32, v: &VideoParams) {
         return;
     }
     let api = ICodecAPI::from_raw(raw);
-    let set = |key: &GUID, val: u32| {
-        let _ = api.SetValue(key, &variant_u32(val));
+    let set = |name: &str, key: &GUID, val: u32| {
+        if let Err(err) = api.SetValue(key, &variant_u32(val)) {
+            crate::log::log(&format!("encoder setting {name} = {val} was refused: {err}"));
+        }
     };
-    set(&CODECAPI_AVLowLatencyMode, 1);
-    set(&CODECAPI_AVEncCommonLowLatency, 1);
-    set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    set(&CODECAPI_AVEncMPVGOPSize, v.fps * 2);
-    // 1 = peak-constrained VBR
-    set(&CODECAPI_AVEncCommonRateControlMode, 1);
-    set(&CODECAPI_AVEncCommonMeanBitRate, v.bitrate_bps);
-    set(&CODECAPI_AVEncCommonMaxBitRate, v.bitrate_bps.saturating_mul(3) / 2);
+    set("AVLowLatencyMode", &CODECAPI_AVLowLatencyMode, 1);
+    // Favour speed over quality: less GPU time per frame (matters on integrated graphics).
+    set("AVEncCommonQualityVsSpeed", &CODECAPI_AVEncCommonQualityVsSpeed, 20);
+    set("AVEncCommonLowLatency", &CODECAPI_AVEncCommonLowLatency, 1);
+    set(
+        "AVEncMPVDefaultBPictureCount",
+        &CODECAPI_AVEncMPVDefaultBPictureCount,
+        0,
+    );
+    set("AVEncMPVGOPSize", &CODECAPI_AVEncMPVGOPSize, v.fps * 2);
+    // 0 = constant bitrate.
+    set("AVEncCommonRateControlMode", &CODECAPI_AVEncCommonRateControlMode, 0);
+    set(
+        "AVEncCommonMeanBitRate",
+        &CODECAPI_AVEncCommonMeanBitRate,
+        v.bitrate_bps,
+    );
 }
 
 /// Is any hardware HEVC encoder registered on this PC? (Cheap probe; Media Foundation must be started.)

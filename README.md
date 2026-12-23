@@ -17,7 +17,8 @@ and light enough for modest hardware such as Intel integrated graphics.
 - **Frames never leave the GPU.** Capture → GPU colour conversion → hardware encoder.
   CPU use stays close to zero, and the encoder runs on dedicated silicon
   (Intel Quick Sync, NVIDIA NVENC, AMD AMF), not on the game's shaders.
-- **Every game frame, with its real timestamp** (variable frame rate), or a fixed frame rate if you prefer.
+- **Constant frame rate with exact timestamps:** every frame is stamped from a fixed schedule, so the video is
+  regular, stays in sync with the audio, and plays at the right speed in any editor or player.
 - **Display or single-window capture.** Window capture works even when other windows cover the game.
 - **One small `.exe`.** No installer, no services, no overlays, no hooks or DLL injection:
   it only uses Windows' own capture APIs.
@@ -68,7 +69,6 @@ Requirements: Windows 10 (version 1903 or newer) or Windows 11, and a GPU with a
 | Bitrate | 25 Mbit/s H.264 is a good start for 1080p60 (about 190 MB per minute) |
 | Scale | Native, or at most 1080p / 720p / 480p tall. Scaling happens on the GPU and lightens the encode |
 | Codec | H.264 (best compatibility) or HEVC. HEVC needs a hardware HEVC encoder; the option is greyed out without one, and a recording falls back to H.264 automatically if the encoder refuses |
-| Timing | *Variable*: one output frame per game frame with its exact time. *Constant*: fixed rate (duplicates or skips frames) for editors that dislike variable frame rate |
 | Audio | System audio on / off |
 | Hotkeys | Record and screenshot (screenshot can be turned off) |
 | Beep | Short tone on start, stop and screenshot, handy when the game has focus |
@@ -98,7 +98,6 @@ Press **Ctrl+C** (or **F10**) to stop and save. Run `.\flashrec-cli.exe --help` 
 | `--bitrate M` | Video bitrate in Mbit/s (default 25) |
 | `--scale H` | Downscale to at most H pixels tall, e.g. `--scale 720` |
 | `--hevc` | Use HEVC (falls back to H.264 if unsupported) |
-| `--cfr` | Constant frame rate |
 | `--no-audio` | Do not record system audio |
 | `--out DIR` | Output folder (default: current folder) |
 | `--beep` | Beep on start / stop / screenshot |
@@ -110,6 +109,8 @@ Hotkeys in console mode: **F9** start / stop, **F8** screenshot, **F10** quit.
 ## Tips for clean recordings
 
 - **Intel integrated graphics (HD 530 etc.):** use H.264 at 20–30 Mbit/s, and try *Scale → 1080p or 720p*.
+- On a busy GPU, **run flashrec as administrator**: it then asks Windows to schedule its small copy / convert jobs
+  ahead of the game's, which can reduce `missed` frames.
 - Turn Windows **HDR off** (SDR only for now).
 - Keep the flashrec window minimised while you play; it only redraws when something changes.
 - Record to an SSD, and keep some free space.
@@ -122,12 +123,19 @@ Hotkeys in console mode: **F9** start / stop, **F8** screenshot, **F10** quit.
 |---|---|
 | "Could not start: … not supported (0x887A0004)" | The GPU or driver is too old for a needed feature. Update the graphics driver, then click **Hardware report** (or run `flashrec-cli --diagnose`) and attach it to a bug report |
 | "Could not start: DuplicateOutput failed" | Use borderless mode, or switch to **Window** capture. Close other screen-capture tools |
+| Video freezes or ends early while the audio goes on | Display capture only sees what Windows composes. A game in **exclusive fullscreen** is not captured: switch it to borderless windowed, or use **Window** capture |
 | Black or empty picture in Window mode | Keep the window un-minimised; some protected windows cannot be captured |
 | No audio | Set your output device to 44.1 or 48 kHz in Windows Sound settings |
 | HEVC greyed out | Your GPU has no hardware HEVC encoder; use H.264 |
+| Dropped frames / choppy video | Click **Speed test** (or run `flashrec-cli --speedtest`): it shows how many frames per second this PC's encoder sustains, with no game involved. A recording at 60 fps needs at least 60 |
 | Anything else | Click **Open log** and **Hardware report** in the status card (or open `%APPDATA%\flashrec\flashrec.log`) |
 
-## How it works
+## How it works (display and window capture)
+
+A fixed-rate clock decides when each frame is due. At each tick the newest captured picture is converted on the GPU
+(or, if the screen did not change, the previous converted frame is sent again) and handed to the encoder. If the encoder
+falls behind, ticks wait up to one second instead of being dropped; after that the schedule jumps ahead and the skipped
+ticks are counted. The scheduler is pure integer math and has unit tests (`cargo test`).
 
 ```
 Display: DXGI Desktop Duplication ─┐
@@ -143,7 +151,9 @@ dropped deliberately and counted, rather than stalling the game.
 Install [Rust](https://rustup.rs) on Windows, then:
 
 ```
-cargo build --release     # produces target\release\flashrec.exe
+cargo build --release     # target\release\flashrec.exe (window) and flashrec-cli.exe
+cargo run --release       # runs the window version
+cargo run --release --bin flashrec-cli -- --help   # runs the command-line version
 cargo test
 ```
 

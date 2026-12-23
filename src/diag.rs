@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 
-use crate::capture::{adapter_name, create_device_info, fl_name, make_tex};
+use crate::capture::{adapter_name, create_device_info, fl_name, make_tex, Capture, Target};
+use crate::encoder::{Encoder, VideoParams};
 
 unsafe fn hw_encoders(subtype: windows::core::GUID) -> Vec<String> {
     let out = MFT_REGISTER_TYPE_INFO {
@@ -203,5 +204,98 @@ pub fn write_report() -> Option<PathBuf> {
         .join("diagnostics.txt");
     std::fs::create_dir_all(p.parent()?).ok()?;
     std::fs::write(&p, report()).ok()?;
+    Some(p)
+}
+
+/// Encoder speed test: how many frames per second does the conversion + hardware encoder path sustain on this
+/// PC, independent of the screen and of any game? Takes about 10-20 seconds.
+pub fn speed_test() -> String {
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "flashrec {} encoder speed test (synthetic frames, same path as a recording)",
+        env!("CARGO_PKG_VERSION")
+    );
+    let _ = writeln!(o, "OS: {}", crate::log::os_description());
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+    }
+    let tmp = std::env::temp_dir().join("flashrec_speedtest.mp4");
+    let tmp_s = tmp.to_string_lossy().to_string();
+    for (label, max_h) in [("native size", None), ("720p", Some(720u32))] {
+        // 1) flat out
+        let flat = (|| -> crate::util::Res<String> {
+            let mut cap = Capture::new(Target::Monitor(0), max_h)?;
+            let vp = VideoParams {
+                width: cap.width,
+                height: cap.height,
+                fps: 60,
+                bitrate_bps: 12_000_000,
+                hevc: false,
+            };
+            let enc = Encoder::new(&cap.device, &tmp_s, &vp, None)?;
+            let r = cap.benchmark(&enc, 180)?;
+            Ok(format!(
+                "{label} ({}x{}): flat out, the encoder sustains {:.0} fps ({} frames)",
+                cap.width, cap.height, r.fps_total, r.sent
+            ))
+        })();
+        let _ = match flat {
+            Ok(l) => writeln!(o, "  {l}"),
+            Err(e) => writeln!(o, "  {label}: flat-out test FAILED - {e}"),
+        };
+        // 2) a steady 60 fps for 4 s, like a recording
+        let paced = (|| -> crate::util::Res<String> {
+            let mut cap = Capture::new(Target::Monitor(0), max_h)?;
+            let vp = VideoParams {
+                width: cap.width,
+                height: cap.height,
+                fps: 60,
+                bitrate_bps: 12_000_000,
+                hevc: false,
+            };
+            let enc = Encoder::new(&cap.device, &tmp_s, &vp, None)?;
+            let p = cap.benchmark_paced(&enc, 60, 4)?;
+            Ok(format!(
+                "{label}: at a steady 60 fps for 4 s: {:.1} frames inside the encoder on average (max {}), each write {:.1} ms on average (max {:.0} ms), {} of {} frames late",
+                p.backlog_avg, p.backlog_max, p.write_avg_ms, p.write_max_ms, p.late, p.sent
+            ))
+        })();
+        let _ = match paced {
+            Ok(l) => writeln!(o, "  {l}"),
+            Err(e) => writeln!(o, "  {label}: steady 60 fps test FAILED - {e}"),
+        };
+    }
+    let _ = std::fs::remove_file(&tmp);
+    unsafe {
+        let _ = MFShutdown();
+    }
+    let _ = writeln!(
+        o,
+        "\nA recording at 60 fps needs the encoder to sustain at least 60 fps here."
+    );
+    o
+}
+
+/// Run the speed test and write it to `%APPDATA%\flashrec\speedtest.txt`.
+pub fn write_speed_test() -> Option<PathBuf> {
+    let text = speed_test();
+    crate::log::log(&text);
+    let p = PathBuf::from(std::env::var("APPDATA").ok()?)
+        .join("flashrec")
+        .join("speedtest.txt");
+    std::fs::create_dir_all(p.parent()?).ok()?;
+    std::fs::write(&p, text).ok()?;
+    Some(p)
+}
+
+/// Write `text` to `%APPDATA%\\flashrec\\<name>` and return the path.
+pub fn save_text(name: &str, text: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var("APPDATA").ok()?)
+        .join("flashrec")
+        .join(name);
+    std::fs::create_dir_all(p.parent()?).ok()?;
+    std::fs::write(&p, text).ok()?;
     Some(p)
 }

@@ -11,6 +11,7 @@ pub mod ctl;
 pub mod diag;
 pub mod encoder;
 pub mod log;
+pub mod sched;
 pub mod session;
 pub mod settings;
 pub mod shot;

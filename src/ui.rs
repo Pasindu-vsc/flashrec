@@ -51,6 +51,7 @@ struct App {
     applied_theme: Option<u8>,
     was_recording: bool,
     hevc_ok: bool,
+    speed: std::sync::Arc<std::sync::Mutex<(bool, String)>>,
 }
 
 impl App {
@@ -70,6 +71,7 @@ impl App {
             applied_theme: None,
             was_recording: false,
             hevc_ok: crate::encoder::hevc_hw_available(),
+            speed: Default::default(),
         };
         if !app.hevc_ok {
             app.s.hevc = false;
@@ -290,6 +292,7 @@ impl eframe::App for App {
                     r.width,
                     r.height,
                     r.fps,
+                    r.stats.idle_ms.load(std::sync::atomic::Ordering::Relaxed),
                 )
             });
             (
@@ -340,7 +343,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("flashrec").size(26.0).strong());
-                        ui.label(muted(ui, "Lightweight game recorder"));
+                        ui.label(muted(ui, concat!("Lightweight game recorder · v", env!("CARGO_PKG_VERSION"))));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                         let mut t = self.s.theme;
@@ -442,19 +445,18 @@ impl eframe::App for App {
                             );
                         });
                         ui.horizontal(|ui| {
+                            if ui.small_button("Low-load preset").clicked() {
+                                self.s.scale = 2;
+                                self.s.bitrate_mbps = 12;
+                            }
+                            ui.label(muted(ui, "720p, 12 Mbit/s: much lighter on integrated graphics"));
+                        });
+                        ui.horizontal(|ui| {
                             ui.label("Codec");
                             segmented(
                                 ui,
                                 &mut self.s.hevc,
                                 &[(false, "H.264 (best compatibility)"), (true, "HEVC")],
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Timing");
-                            segmented(
-                                ui,
-                                &mut self.s.cfr,
-                                &[(false, "Variable (every game frame)"), (true, "Constant")],
                             );
                         });
                     });
@@ -559,7 +561,7 @@ impl eframe::App for App {
 
                 // ---------------- status
                 card(ui, "Status", |ui| {
-                    if let Some((secs, _n, missed, dropped, skipped, w, h, fps)) = rec_view {
+                    if let Some((secs, n, missed, dropped, skipped, w, h, fps, idle_ms)) = rec_view {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("● REC").color(REC_RED).strong());
                             ui.label(
@@ -580,6 +582,30 @@ impl eframe::App for App {
                                 ui.label(RichText::new(format!("skipped {skipped}")).color(warn));
                             }
                         });
+                        if idle_ms > 3000 && !self.s.window_mode {
+                            ui.label(
+                                RichText::new(
+                                    "No screen changes captured for a few seconds. Normal for a still screen, but if a game \
+                                     is running it may be in exclusive fullscreen: switch it to borderless windowed, or use Window capture.",
+                                )
+                                .color(Color32::from_rgb(230, 160, 40)),
+                            );
+                        }
+                        // Share of frames lost so far: suggest what to turn down.
+                        let lost = missed + dropped + skipped;
+                        if n > 180 && lost * 100 > (n + lost) * 2 {
+                            let what = if dropped + skipped >= missed {
+                                "The encoder cannot keep up"
+                            } else {
+                                "The GPU is too busy to grab every frame"
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{what} - after stopping, try Scale 720p, a lower frame rate or a lower bitrate."
+                                ))
+                                .color(Color32::from_rgb(230, 160, 40)),
+                            );
+                        }
                     } else {
                         ui.label(RichText::new("Ready").strong());
                         ui.label(muted(
@@ -598,6 +624,28 @@ impl eframe::App for App {
                             if ui.small_button("Open log").clicked() {
                                 let _ = std::process::Command::new("notepad").arg(p).spawn();
                             }
+                        }
+                        let speed_running = self.speed.lock().map(|g| g.0).unwrap_or(false);
+                        if ui
+                            .add_enabled(!recording && !speed_running, egui::Button::new("Speed test").small())
+                            .clicked()
+                        {
+                            // ~15-30 s: run off the UI thread, show the result in this window and in Notepad.
+                            if let Ok(mut g) = self.speed.lock() {
+                                *g = (true, String::new());
+                            }
+                            let (state, ctx2) = (self.speed.clone(), ui.ctx().clone());
+                            std::thread::spawn(move || {
+                                let text = crate::diag::speed_test();
+                                crate::log::log(&text);
+                                if let Some(p) = crate::diag::save_text("speedtest.txt", &text) {
+                                    let _ = std::process::Command::new("notepad").arg(p).spawn();
+                                }
+                                if let Ok(mut g) = state.lock() {
+                                    *g = (false, text);
+                                }
+                                ctx2.request_repaint();
+                            });
                         }
                         if ui.small_button("Hardware report").clicked() {
                             if let Some(p) = crate::diag::write_report() {
@@ -619,6 +667,14 @@ impl eframe::App for App {
                             self.ctl.screenshot();
                         }
                     });
+                    let (speed_running, speed_text) = self.speed.lock().map(|g| g.clone()).unwrap_or_default();
+                    if speed_running {
+                        ui.label(RichText::new("Speed test running... (about 15-30 seconds)").strong());
+                        ctx.request_repaint_after(Duration::from_millis(500));
+                    } else if !speed_text.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new(speed_text.trim()).monospace().size(11.5));
+                    }
                     if let Some(p) = saved.as_ref() {
                         ui.separator();
                         ui.label(RichText::new("Last recording").strong());

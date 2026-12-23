@@ -1,14 +1,14 @@
 [package]
 name = "flashrec"
-version = "0.4.3"
+version = "0.5.1"
 edition = "2021"
+default-run = "flashrec"
 description = "Ultra-light, GPU-only game recorder for Windows: capture -> GPU colour convert -> hardware encode, no frame drops"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/YOUR-USERNAME/flashrec"
 keywords = ["screen-recorder", "game-capture", "windows", "quick-sync", "nvenc"]
 categories = ["multimedia::video", "multimedia::encoding"]
-default-run = "flashrec"
 
 [dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
