@@ -6,7 +6,7 @@ default-run = "flashrec"
 description = "Ultra-light, GPU-only game recorder for Windows: capture -> GPU colour convert -> hardware encode, no frame drops"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/YOUR-USERNAME/flashrec"
+repository = "https://github.com/Pasindu-VSC/flashrec"
 keywords = ["screen-recorder", "game-capture", "windows", "quick-sync", "nvenc"]
 categories = ["multimedia::video", "multimedia::encoding"]
 
